@@ -88,7 +88,8 @@
   .check input { width: 18px; height: 18px; accent-color: var(--senai); }
   .linha { display: flex; align-items: stretch; margin-top: 12px; }
   .linha input[type=text] { flex: 1; min-width: 0; background: #fff; border: 1px solid #c9cdd3; border-right: 0;
-    color: var(--txt); border-radius: var(--raio) 0 0 var(--raio); padding: 10px 12px; font: inherit; }
+    color: var(--txt); border-radius: var(--raio) 0 0 var(--raio); padding: 10px 12px; font: inherit;
+    font-size: 16px; /* evita zoom automático no iPhone */ }
   .linha input[type=text]:focus { outline: 2px solid var(--senai); outline-offset: -1px; }
   .linha span { display: flex; align-items: center; padding: 0 12px; background: var(--campo);
     border: 1px solid #c9cdd3; border-radius: 0 var(--raio) var(--raio) 0; color: var(--suave); font-size: .9rem; }
@@ -111,6 +112,25 @@
   .spin { width: 36px; height: 36px; border: 3px solid var(--borda); border-top-color: var(--senai);
     border-radius: 50%; animation: g 0.8s linear infinite; margin: 0 auto 12px; }
   @keyframes g { to { transform: rotate(360deg); } }
+
+  /* Celulares estreitos */
+  @media (max-width: 400px) {
+    .topo-in { padding: 10px 12px; gap: 10px; }
+    .topo img { height: 24px; }
+    .topo .sep { height: 24px; }
+    .topo .unidade { font-size: .74rem; }
+    .topo .unidade b { font-size: .84rem; }
+    main { padding: 16px 10px 104px; }
+    .card { padding: 14px; }
+    .botoes { gap: 8px; }
+    .btn { font-size: .92rem; }
+    ul.lista li { padding: 10px; gap: 8px; }
+    ul.lista .dim { font-size: .8rem; }
+  }
+  @media (max-width: 330px) {
+    .botoes { grid-template-columns: 1fr; }
+    .topo .unidade span { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -118,7 +138,7 @@
   <div class="topo-in">
     <img src="img/senai.png" alt="SENAI">
     <div class="sep"></div>
-    <div class="unidade"><b>SENAI São Carlos</b>Escola SENAI · São Carlos/SP</div>
+    <div class="unidade"><b>SENAI São Carlos</b><span>Escola SENAI · São Carlos/SP</span></div>
   </div>
 </div>
 
