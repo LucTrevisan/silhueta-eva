@@ -234,7 +234,22 @@ def adicionar_dedo(mask_ferr, cont, px_mm, diam_mm):
     return int(round(x)), int(round(y)), int(round(diam_mm * px_mm / 2))
 
 
-def extrair_contornos(mask, px_mm, folga_mm, min_area_mm2, dedo_mm):
+def suavizar_pontos(pts, sigma_px):
+    """Média gaussiana circular ao longo do contorno (tira o serrilhado)."""
+    n = len(pts)
+    if sigma_px < 0.5 or n < 10:
+        return pts.astype(np.float32)
+    r = min(int(3 * sigma_px), n // 2 - 1)
+    x = np.arange(-r, r + 1)
+    k = np.exp(-x**2 / (2 * sigma_px**2))
+    k /= k.sum()
+    ext = np.concatenate([pts[-r:], pts, pts[:r]]).astype(np.float64)
+    sx = np.convolve(ext[:, 0], k, mode="valid")
+    sy = np.convolve(ext[:, 1], k, mode="valid")
+    return np.stack([sx, sy], axis=1).astype(np.float32)
+
+
+def extrair_contornos(mask, px_mm, folga_mm, min_area_mm2, dedo_mm, suavizar_mm=1.0):
     # aplica a folga na máscara inteira: partes da mesma ferramenta que se
     # tocam (cabo + haste) viram uma peça só
     if folga_mm > 0:
@@ -251,10 +266,15 @@ def extrair_contornos(mask, px_mm, folga_mm, min_area_mm2, dedo_mm):
         if dedo_mm > 0:
             x, y, r = adicionar_dedo(indiv, c, px_mm, dedo_mm)
             cv2.circle(indiv, (x, y), r, 255, cv2.FILLED)
+        if suavizar_mm > 0:
+            # fechamento: preenche dentes e reentrâncias estreitas (o encaixe
+            # só fica mais folgado ali, nunca mais apertado)
+            indiv = cv2.morphologyEx(indiv, cv2.MORPH_CLOSE, _elipse(2 * suavizar_mm * px_mm + 1))
         cs, _ = cv2.findContours(indiv, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        cmax = max(cs, key=cv2.contourArea)
-        # simplifica com tolerância de 0,15 mm
-        aprox = cv2.approxPolyDP(cmax, 0.15 * px_mm, True).reshape(-1, 2)
+        cmax = max(cs, key=cv2.contourArea).reshape(-1, 2)
+        lisa = suavizar_pontos(cmax, 0.4 * suavizar_mm * px_mm)
+        # simplifica com tolerância de 0,1 mm
+        aprox = cv2.approxPolyDP(lisa.reshape(-1, 1, 2), 0.1 * px_mm, True).reshape(-1, 2)
         saida.append(aprox.astype(np.float64) / px_mm)     # em mm
     return saida
 
@@ -304,14 +324,14 @@ def gravar_dxf(caminho, polis_mm, folha_mm, incluir_folha=True):
 # Função principal reutilizável (usada pela linha de comando e pelo app web)
 # ----------------------------------------------------------------------------
 def processar(img, papel="A4", folga=1.5, dedo=0, sensibilidade=60,
-              min_area=150, margem=4, resolucao=5, sombras=True):
+              min_area=150, margem=4, resolucao=5, sombras=True, suavizar=1.0):
     """Retorna (imagem_retificada, (largura_mm, altura_mm), [polilinhas em mm])."""
     cantos = achar_folha(img)
     if cantos is None:
         raise ValueError("Não encontrei a folha. Use fundo escuro e deixe os 4 cantos visíveis.")
     ret, folha_mm = retificar(img, cantos, PAPEIS[papel], resolucao)
     mask = mascara_ferramentas(ret, resolucao, margem, sensibilidade, sombras)
-    polis = extrair_contornos(mask, resolucao, folga, min_area, dedo)
+    polis = extrair_contornos(mask, resolucao, folga, min_area, dedo, suavizar)
     if not polis:
         raise ValueError("Nenhuma ferramenta encontrada. Tente aumentar a sensibilidade.")
     return ret, folha_mm, polis
@@ -331,6 +351,8 @@ def main():
                     help="0-255: maior = pega objetos mais claros (padrão 60)")
     ap.add_argument("--resolucao", type=float, default=5, help="pixels por mm (padrão 5)")
     ap.add_argument("--sem-folha", action="store_true", help="não desenha o retângulo da folha no DXF")
+    ap.add_argument("--suavizar", type=float, default=1.0,
+                    help="suavização do contorno em mm (0 = desliga, padrão 1)")
     ap.add_argument("--manter-sombras", action="store_true",
                     help="desliga a remoção de sombras (comportamento antigo)")
     a = ap.parse_args()
@@ -342,7 +364,7 @@ def main():
     try:
         ret, folha_mm, polis = processar(img, a.papel, a.folga, a.dedo, a.sensibilidade,
                                          a.min_area, a.margem, a.resolucao,
-                                         sombras=not a.manter_sombras)
+                                         sombras=not a.manter_sombras, suavizar=a.suavizar)
     except ValueError as e:
         sys.exit(str(e))
 

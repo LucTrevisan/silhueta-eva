@@ -287,7 +287,25 @@ function posicaoDedo(mask, cont, pxmm) {
   return [Math.round(x), Math.round(y)];
 }
 
-function extrairContornos(mask, pxmm, folgaMm, minAreaMm2, dedoMm) {
+/** Média gaussiana circular ao longo do contorno (tira o serrilhado). */
+function suavizarPontos(pts, sigma) {
+  const n = pts.length;
+  if (sigma < 0.5 || n < 10) return pts;
+  const r = Math.min(Math.floor(3 * sigma), Math.floor(n / 2) - 1);
+  const k = [];
+  let soma = 0;
+  for (let i = -r; i <= r; i++) { const w = Math.exp(-(i * i) / (2 * sigma * sigma)); k.push(w); soma += w; }
+  return pts.map((_, i) => {
+    let x = 0, y = 0;
+    for (let j = -r; j <= r; j++) {
+      const p = pts[(i + j + n) % n], w = k[j + r] / soma;
+      x += p[0] * w; y += p[1] * w;
+    }
+    return [x, y];
+  });
+}
+
+function extrairContornos(mask, pxmm, folgaMm, minAreaMm2, dedoMm, suavizarMm = 1) {
   if (folgaMm > 0) {
     const k = elipse(2 * Math.round(folgaMm * pxmm) + 1);
     cv.dilate(mask, mask, k);
@@ -307,10 +325,21 @@ function extrairContornos(mask, pxmm, folgaMm, minAreaMm2, dedoMm) {
       const [x, y] = posicaoDedo(indiv, c, pxmm);
       cv.circle(indiv, new cv.Point(x, y), Math.round((dedoMm * pxmm) / 2), new cv.Scalar(255), cv.FILLED);
     }
-    const cmax = maiorContorno(indiv), aprox = new cv.Mat();
-    cv.approxPolyDP(cmax, aprox, 0.15 * pxmm, true);
-    saida.push(pontosDe(aprox).map(([x, y]) => [x / pxmm, y / pxmm]));
-    [indiv, cmax, aprox, c].forEach(m => m.delete());
+    if (suavizarMm > 0) {
+      // fechamento: preenche dentes e reentrâncias estreitas (o encaixe só
+      // fica mais folgado ali, nunca mais apertado)
+      const kS = elipse(2 * suavizarMm * pxmm + 1);
+      cv.morphologyEx(indiv, indiv, cv.MORPH_CLOSE, kS);
+      kS.delete();
+    }
+    const cmax = maiorContorno(indiv);
+    const lisa = suavizarPontos(pontosDe(cmax), 0.4 * suavizarMm * pxmm);
+    const pm = cv.matFromArray(lisa.length, 1, cv.CV_32FC2, lisa.flat()), aprox = new cv.Mat();
+    cv.approxPolyDP(pm, aprox, 0.1 * pxmm, true);
+    const d = aprox.data32F, pts = [];
+    for (let j = 0; j < d.length; j += 2) pts.push([d[j] / pxmm, d[j + 1] / pxmm]);
+    saida.push(pts);
+    [indiv, cmax, pm, aprox, c].forEach(m => m.delete());
   }
   conts.delete(); hier.delete();
   return saida;
@@ -324,14 +353,14 @@ function extrairContornos(mask, pxmm, folgaMm, minAreaMm2, dedoMm) {
  * @returns {{folha:number[], imagem:string, ferramentas:{pts:number[][],largura:number,altura:number}[]}}
  */
 export function processar(fonte, { papel = "A4", folga = 1.5, dedo = 0, sensibilidade = 60,
-                                   minArea = 150, margem = 4, pxmm = 5, sombras = true } = {}) {
+                                   minArea = 150, margem = 4, pxmm = 5, sombras = true, suavizar = 1 } = {}) {
   const src = cv.imread(fonte);
   try {
     const cantos = acharFolha(src);
     if (!cantos) throw new Error("Não encontrei a folha. Use fundo escuro e deixe os 4 cantos visíveis.");
     const { ret, folha } = retificar(src, cantos, PAPEIS[papel] || PAPEIS.A4, pxmm);
     const mask = mascaraFerramentas(ret, pxmm, margem, sensibilidade, sombras);
-    const polis = extrairContornos(mask, pxmm, folga, minArea, dedo);
+    const polis = extrairContornos(mask, pxmm, folga, minArea, dedo, suavizar);
     mask.delete();
 
     // imagem retificada reduzida, para mostrar por baixo dos contornos
