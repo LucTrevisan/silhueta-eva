@@ -246,14 +246,15 @@ export function gerarDXF(polis, folha, incluirFolha = true) {
          "0", "LAYER", "2", "CORTE", "70", "0", "62", "1", "6", "CONTINUOUS",
          "0", "LAYER", "2", "REFERENCIA", "70", "0", "62", "5", "6", "CONTINUOUS",
          "0", "ENDTAB", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES");
-  const poli = (pts, camada) => {
-    L.push("0", "POLYLINE", "8", camada, "66", "1", "70", "1", "10", "0.0", "20", "0.0", "30", "0.0");
+  // Cor explícita em cada entidade (K40 Whisperer: vermelho = corte, azul = gravação vetorial)
+  const poli = (pts, camada, cor) => {
+    L.push("0", "POLYLINE", "8", camada, "62", cor, "66", "1", "70", "1", "10", "0.0", "20", "0.0", "30", "0.0");
     for (const [x, y] of pts)
-      L.push("0", "VERTEX", "8", camada, "10", x.toFixed(3), "20", (h - y).toFixed(3), "30", "0.0");
+      L.push("0", "VERTEX", "8", camada, "62", cor, "10", x.toFixed(3), "20", (h - y).toFixed(3), "30", "0.0");
     L.push("0", "SEQEND", "8", camada);
   };
-  polis.forEach(p => poli(p, "CORTE"));
-  if (incluirFolha) poli([[0, 0], [folha[0], 0], [folha[0], h], [0, h]], "REFERENCIA");
+  polis.forEach(p => poli(p, "CORTE", "1"));
+  if (incluirFolha) poli([[0, 0], [folha[0], 0], [folha[0], h], [0, h]], "REFERENCIA", "5");
   L.push("0", "ENDSEC", "0", "EOF");
   return L.join("\n") + "\n";
 }
