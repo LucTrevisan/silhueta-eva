@@ -62,6 +62,18 @@
   #svg polygon.off { fill: rgba(120,120,120,.12); stroke: #8a8f98; stroke-dasharray: 4 3; }
   #svg text { font: 700 9px system-ui, sans-serif; fill: #fff; paint-order: stroke;
     stroke: #000; stroke-width: 2.4px; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+  .edicao { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) 44px; gap: 6px; margin: 10px 0 0; }
+  .edicao button { border: 1px solid var(--borda); background: #262b34; color: var(--txt); font: inherit;
+    font-size: .8rem; line-height: 1.2; padding: 8px 2px; border-radius: 10px; cursor: pointer; min-width: 0; }
+  #desfazer { font-size: 1.2rem; }
+  .edicao button.ativo { border-color: var(--laser); background: rgba(255,77,46,.16); color: #fff; font-weight: 600; }
+  .edicao button[data-modo="2"].ativo { border-color: var(--ok); background: rgba(53,196,122,.16); }
+  .edicao button[data-modo="1"].ativo { border-color: #3b82f6; background: rgba(59,130,246,.18); }
+  .edicao button:disabled { opacity: .4; }
+  #svg.pintando { touch-action: none; cursor: crosshair; }
+  #svg.pintando polygon { pointer-events: none; }
+  #svg polyline.risco { fill: none; stroke-linecap: round; stroke-linejoin: round; opacity: .65; pointer-events: none; }
+  #infoFundo { color: var(--ok); }
   .dica-toque { color: var(--suave); font-size: .82rem; margin: 8px 2px 12px; text-align: center; }
   ul.lista { list-style: none; margin: 0; padding: 0; }
   ul.lista li { display: flex; align-items: center; gap: 10px; padding: 10px 2px;
@@ -129,6 +141,7 @@
         <li>Ferramentas sobre a folha, sem encostar na borda.</li>
         <li>Fotografe <b>de cima</b>, com os 4 cantos da folha visíveis.</li>
         <li>Luz difusa, sem sombra forte. Afaste o celular e use um pouco de zoom.</li>
+        <li><b>Sombras difíceis?</b> Use uma folha A4 <b>colorida</b> (verde ou azul, de cor diferente dos cabos). O app detecta sozinho e separa a sombra pela cor.</li>
       </ol>
     </details>
   </section>
@@ -168,7 +181,14 @@
     <div id="vazio">Tire uma foto para ver as silhuetas aqui.</div>
     <div id="visor">
       <svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg>
-      <p class="dica-toque">Toque numa silhueta para incluir ou excluir do corte.</p>
+      <div class="edicao" role="toolbar" aria-label="Correção do contorno">
+        <button data-modo="selecionar" class="ativo">👆 Selecionar</button>
+        <button data-modo="2">✏️ É ferramenta</button>
+        <button data-modo="1">🧽 É sombra</button>
+        <button id="desfazer" title="Desfazer último risco" disabled>↶</button>
+      </div>
+      <p class="dica-toque" id="dicaModo">Toque numa silhueta para incluir ou excluir do corte.</p>
+      <p class="dica-toque" id="infoFundo"></p>
       <ul class="lista" id="lista"></ul>
       <label class="check"><input type="checkbox" id="incluirFolha" checked> Incluir contorno da folha (camada REFERENCIA)</label>
       <div class="linha">
@@ -191,6 +211,13 @@ import { iniciarOpenCV, processar as processarFoto, gerarDXF } from "./js/silhue
 
 const $ = s => document.querySelector(s);
 const NS = "http://www.w3.org/2000/svg";
+let modo = "selecionar", riscos = [], riscoAtual = null, rolar = false;
+const LARG_RISCO = 3;   // mm
+const DICAS = {
+  selecionar: "Toque numa silhueta para incluir ou excluir do corte.",
+  "2": "Risque sobre a parte da ferramenta que ficou de fora.",
+  "1": "Risque sobre a sombra que entrou no contorno.",
+};
 let fotoCanvas = null, resultado = null, ativos = [];
 let papel = "A4";
 
@@ -246,6 +273,7 @@ async function aoEscolher(ev) {
   ev.target.value = "";
   if (!f) return;
   carregando(true, "Preparando a foto…");
+  riscos = []; rolar = true; $("#desfazer").disabled = true;
   try { fotoCanvas = await reduzir(f); }
   catch { carregando(false); erro("Não consegui abrir essa imagem."); return; }
   processar();
@@ -265,6 +293,7 @@ async function processar() {
       papel, folga: +$("#folga").value, dedo: +$("#dedo").value,
       sensibilidade: +$("#sensibilidade").value,
       sombras: $("#sombras").checked,
+      riscos,
       suavizar: +$("#suavizar").value,
     });
     // ao mudar só os ajustes, mantém as ferramentas que o usuário desmarcou
@@ -272,7 +301,7 @@ async function processar() {
     resultado = d;
     if (!mesmo) ativos = d.ferramentas.map(() => true);
     desenhar();
-    $("#visor").scrollIntoView({ behavior: "smooth", block: "start" });
+    if (rolar) { $("#visor").scrollIntoView({ behavior: "smooth", block: "start" }); rolar = false; }
   } catch (e) {
     console.error(e);
     erro(e && e.message ? e.message : "Erro ao processar a imagem.");
@@ -293,7 +322,7 @@ function desenhar() {
   resultado.ferramentas.forEach((f, i) => {
     const pg = document.createElementNS(NS, "polygon");
     pg.setAttribute("points", f.pts.map(p => p.join(",")).join(" "));
-    pg.addEventListener("click", () => alternar(i));
+    pg.addEventListener("click", () => { if (modo === "selecionar") alternar(i); });
     svg.appendChild(pg);
     const cx = f.pts.reduce((s, p) => s + p[0], 0) / f.pts.length;
     const cy = f.pts.reduce((s, p) => s + p[1], 0) / f.pts.length;
@@ -308,10 +337,65 @@ function desenhar() {
     li.querySelector("input").addEventListener("change", () => alternar(i));
     lista.appendChild(li);
   });
+  for (const r of riscos) desenharRisco(r);
+  $("#infoFundo").textContent = resultado.fundo === "colorido"
+    ? "✓ Folha colorida detectada: a sombra é separada pela cor." : "";
   $("#vazio").style.display = "none";
   $("#visor").style.display = "block";
   atualizar();
 }
+
+// ---- correção manual por riscos -------------------------------------------
+function desenharRisco(r) {
+  const pl = document.createElementNS(NS, "polyline");
+  pl.setAttribute("class", "risco");
+  pl.setAttribute("stroke", r.tipo === 2 ? "#35c47a" : "#3b82f6");
+  pl.setAttribute("stroke-width", r.largura);
+  pl.setAttribute("points", r.pts.map(p => p.join(",")).join(" "));
+  $("#svg").appendChild(pl);
+  return pl;
+}
+function pontoSvg(e) {
+  const svg = $("#svg"), pt = svg.createSVGPoint();
+  pt.x = e.clientX; pt.y = e.clientY;
+  const q = pt.matrixTransform(svg.getScreenCTM().inverse());
+  return [+q.x.toFixed(2), +q.y.toFixed(2)];
+}
+document.querySelectorAll(".edicao button[data-modo]").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".edicao button[data-modo]").forEach(x => x.classList.remove("ativo"));
+  b.classList.add("ativo"); modo = b.dataset.modo;
+  $("#svg").classList.toggle("pintando", modo !== "selecionar");
+  $("#dicaModo").textContent = DICAS[modo];
+}));
+$("#svg").addEventListener("pointerdown", e => {
+  if (modo === "selecionar" || !resultado) return;
+  e.preventDefault();
+  $("#svg").setPointerCapture(e.pointerId);
+  riscoAtual = { tipo: +modo, largura: LARG_RISCO, pts: [pontoSvg(e)] };
+  riscoAtual.el = desenharRisco(riscoAtual);
+});
+$("#svg").addEventListener("pointermove", e => {
+  if (!riscoAtual) return;
+  const p = pontoSvg(e), u = riscoAtual.pts[riscoAtual.pts.length - 1];
+  if (Math.hypot(p[0] - u[0], p[1] - u[1]) < 0.8) return;
+  riscoAtual.pts.push(p);
+  riscoAtual.el.setAttribute("points", riscoAtual.pts.map(q => q.join(",")).join(" "));
+});
+function fimRisco() {
+  if (!riscoAtual) return;
+  const { tipo, largura, pts } = riscoAtual;
+  riscos.push({ tipo, largura, pts });
+  riscoAtual = null;
+  $("#desfazer").disabled = false;
+  processar();
+}
+$("#svg").addEventListener("pointerup", fimRisco);
+$("#svg").addEventListener("pointercancel", fimRisco);
+$("#desfazer").addEventListener("click", () => {
+  riscos.pop();
+  $("#desfazer").disabled = riscos.length === 0;
+  processar();
+});
 
 function alternar(i) { ativos[i] = !ativos[i]; atualizar(); }
 function atualizar() {

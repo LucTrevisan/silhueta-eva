@@ -136,7 +136,15 @@ def preencher(m):
     return cheia
 
 
-def remover_sombras(ret, norm, saturado, cheia, px_mm):
+def aplicar_guia(mask, guia):
+    """Riscos do usuário: 1 = é papel/sombra (apaga), 2 = é ferramenta (inclui)."""
+    m = mask.copy()
+    m[guia == 1] = 0
+    m[guia == 2] = 255
+    return preencher(m)
+
+
+def remover_sombras(ret, norm, saturado, cheia, px_mm, guia=None, usar_auto=True):
     """Separa ferramenta de sombra com watershed.
 
     A borda da ferramenta é nítida e a borda externa da sombra é suave.
@@ -165,9 +173,18 @@ def remover_sombras(ret, norm, saturado, cheia, px_mm):
             nucleo = cv2.erode(comp.astype(np.uint8) * 255, k_fallback)
         semente |= nucleo
 
+    if guia is not None:
+        # riscos de "ferramenta" fora dos candidatos ampliam a área de busca
+        cheia = cheia.copy()
+        cheia[cv2.dilate((guia == 2).astype(np.uint8), _elipse(3 * px_mm)) > 0] = 255
+    if not usar_auto:
+        semente = cv2.erode(cheia, k_fallback)
     marcadores = np.zeros(cheia.shape, np.int32)
     marcadores[cheia == 0] = 1          # papel
     marcadores[semente > 0] = 2         # ferramenta
+    if guia is not None:
+        marcadores[guia == 1] = 1       # riscos do usuário têm prioridade
+        marcadores[guia == 2] = 2
     img = cv2.GaussianBlur(ret, (0, 0), 0.6 * px_mm / 5 + 0.4)
     cv2.watershed(img, marcadores)
     ferr = (marcadores == 2).astype(np.uint8) * 255
@@ -177,7 +194,47 @@ def remover_sombras(ret, norm, saturado, cheia, px_mm):
     return preencher(ferr)
 
 
-def mascara_ferramentas(ret, px_mm, margem_mm, sensibilidade, sombras=True):
+def cromaticidade(img):
+    """Cor sem o brilho: (b, g, r) / (b + g + r). Uma sombra muda o brilho,
+    mas quase não muda essa proporção."""
+    f = img.astype(np.float32)
+    soma = f.sum(axis=2, keepdims=True) + 1e-3
+    return f / soma
+
+
+def cor_do_fundo(ret, px_mm):
+    """Cromaticidade mediana do papel e quanto ela se afasta do cinza."""
+    m = int(8 * px_mm)
+    c = cromaticidade(ret[m:-m:3, m:-m:3]).reshape(-1, 3)
+    mediana = np.median(c, axis=0)
+    return mediana, float(np.linalg.norm(mediana - 1 / 3))
+
+
+def mascara_fundo_colorido(ret, px_mm, margem_mm, papel_croma, satur_papel, sensibilidade):
+    """Chroma key: é papel (com ou sem sombra) o que tem a mesma cor do papel.
+    Metal e cabos pretos não têm essa cor, mesmo dentro da sombra."""
+    c = cromaticidade(ret)
+    dist = np.linalg.norm(c - papel_croma, axis=2)
+    brilho = ret.max(axis=2)
+    # sensibilidade 60 (padrão) -> aceita até 45 % da "distância ao cinza" do papel
+    tol = satur_papel * np.clip(0.45 + (60 - sensibilidade) / 300, 0.2, 0.7)
+    fundo = (dist < tol) & (brilho > 22)
+    m = (~fundo * 255).astype(np.uint8)
+    b = int(margem_mm * px_mm)
+    m[:b, :] = 0; m[-b:, :] = 0; m[:, :b] = 0; m[:, -b:] = 0
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, _elipse(1.0 * px_mm))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, _elipse(1.5 * px_mm))
+    return preencher(m)
+
+
+def mascara_ferramentas(ret, px_mm, margem_mm, sensibilidade, sombras=True, guia=None):
+    papel_croma, satur = cor_do_fundo(ret, px_mm)
+    if satur > 0.12:                      # folha colorida detectada
+        m = mascara_fundo_colorido(ret, px_mm, margem_mm, papel_croma, satur, sensibilidade)
+        if guia is not None:
+            m = aplicar_guia(m, guia)
+        return m
+
     hsv = cv2.cvtColor(ret, cv2.COLOR_BGR2HSV)
     cinza = cv2.cvtColor(ret, cv2.COLOR_BGR2GRAY)
 
@@ -208,8 +265,8 @@ def mascara_ferramentas(ret, px_mm, margem_mm, sensibilidade, sombras=True):
 
     # preenche furos internos (o EVA é vazado inteiro)
     cheia = preencher(m)
-    if sombras:
-        cheia = remover_sombras(ret, norm, saturado, cheia, px_mm)
+    if sombras or guia is not None:
+        cheia = remover_sombras(ret, norm, saturado, cheia, px_mm, guia, usar_auto=sombras)
     return cheia
 
 
@@ -324,13 +381,13 @@ def gravar_dxf(caminho, polis_mm, folha_mm, incluir_folha=True):
 # Função principal reutilizável (usada pela linha de comando e pelo app web)
 # ----------------------------------------------------------------------------
 def processar(img, papel="A4", folga=1.5, dedo=0, sensibilidade=60,
-              min_area=150, margem=4, resolucao=5, sombras=True, suavizar=1.0):
+              min_area=150, margem=4, resolucao=5, sombras=True, suavizar=1.0, guia=None):
     """Retorna (imagem_retificada, (largura_mm, altura_mm), [polilinhas em mm])."""
     cantos = achar_folha(img)
     if cantos is None:
         raise ValueError("Não encontrei a folha. Use fundo escuro e deixe os 4 cantos visíveis.")
     ret, folha_mm = retificar(img, cantos, PAPEIS[papel], resolucao)
-    mask = mascara_ferramentas(ret, resolucao, margem, sensibilidade, sombras)
+    mask = mascara_ferramentas(ret, resolucao, margem, sensibilidade, sombras, guia)
     polis = extrair_contornos(mask, resolucao, folga, min_area, dedo, suavizar)
     if not polis:
         raise ValueError("Nenhuma ferramenta encontrada. Tente aumentar a sensibilidade.")

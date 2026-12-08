@@ -173,7 +173,7 @@ function limiarOtsu(hist, total) {
  * peça e "papel" fora dos candidatos; as duas inundações se encontram na borda
  * mais forte, que é o contorno real da ferramenta.
  */
-function removerSombras(rgb, norm, saturado, cheia, pxmm) {
+function removerSombras(rgb, norm, saturado, cheia, pxmm, guia = null, usarAuto = true) {
   const W = cheia.cols, H = cheia.rows, N = W * H;
   const rot = new cv.Mat();
   const nComp = cv.connectedComponents(cheia, rot, 8, cv.CV_32S);
@@ -200,8 +200,31 @@ function removerSombras(rgb, norm, saturado, cheia, pxmm) {
   }
   cv.erode(fb, fb, kFb);
 
-  const marc = new cv.Mat(H, W, cv.CV_32S), md = marc.data32S, cd = cheia.data;
-  for (let i = 0; i < N; i++) md[i] = cd[i] === 0 ? 1 : (nd[i] || fd[i]) ? 2 : 0;
+  // área de busca ampliada em volta dos riscos de "ferramenta" do usuário
+  const area2 = cheia.clone(), ad = area2.data;
+  let gd = null;
+  if (guia) {
+    gd = guia.data;
+    const g2 = cv.Mat.zeros(H, W, cv.CV_8U), g2d = g2.data;
+    for (let i = 0; i < N; i++) if (gd[i] === 2) g2d[i] = 255;
+    const k = elipse(6 * pxmm);
+    cv.dilate(g2, g2, k);
+    for (let i = 0; i < N; i++) if (g2d[i]) ad[i] = 255;
+    g2.delete(); k.delete();
+  }
+  if (!usarAuto) {                       // sem remoção automática: semente = miolo da peça
+    const ero = new cv.Mat();
+    cv.erode(cheia, ero, kFb);
+    const ed0 = ero.data;
+    for (let i = 0; i < N; i++) { nd[i] = ed0[i]; fd[i] = 0; }
+    ero.delete();
+  }
+  const marc = new cv.Mat(H, W, cv.CV_32S), md = marc.data32S;
+  for (let i = 0; i < N; i++) {
+    md[i] = ad[i] === 0 ? 1 : (nd[i] || fd[i]) ? 2 : 0;
+    if (gd && gd[i]) md[i] = gd[i];        // riscos do usuário têm prioridade
+  }
+  area2.delete();
   const suave = new cv.Mat();
   const sigma = 0.6 * pxmm / 5 + 0.4;
   cv.GaussianBlur(rgb, suave, new cv.Size(0, 0), sigma, sigma);
@@ -221,8 +244,62 @@ function removerSombras(rgb, norm, saturado, cheia, pxmm) {
   return res;
 }
 
-function mascaraFerramentas(ret, pxmm, margemMm, sensibilidade, sombras = true) {
+/** Riscos do usuário direto na máscara: 1 = apaga (papel/sombra), 2 = inclui (ferramenta). */
+function aplicarGuia(m, guia) {
+  const d = m.data, g = guia.data;
+  for (let i = 0; i < d.length; i++) { if (g[i] === 1) d[i] = 0; else if (g[i] === 2) d[i] = 255; }
+  const r = preencherFuros(m);
+  m.delete();
+  return r;
+}
+
+/** Cromaticidade mediana do papel (cor sem brilho) e distância dela ao cinza. */
+function corDoFundo(ret, pxmm) {
+  const W = ret.cols, H = ret.rows, d = ret.data, m = Math.round(8 * pxmm);
+  const R = [], G = [], B = [];
+  for (let y = m; y < H - m; y += 3)
+    for (let x = m; x < W - m; x += 3) {
+      const i = (y * W + x) * 4, s = d[i] + d[i + 1] + d[i + 2] + 1e-3;
+      R.push(d[i] / s); G.push(d[i + 1] / s); B.push(d[i + 2] / s);
+    }
+  const med = a => { a.sort((p, q) => p - q); return a[a.length >> 1]; };
+  const c = [med(R), med(G), med(B)];
+  return { croma: c, satur: Math.hypot(c[0] - 1 / 3, c[1] - 1 / 3, c[2] - 1 / 3) };
+}
+
+/**
+ * Chroma key: é papel (com ou sem sombra) o que tem a mesma COR do papel.
+ * A sombra muda o brilho, mas quase não muda a proporção entre R, G e B;
+ * metal e cabos pretos não têm a cor do papel, mesmo dentro da sombra.
+ */
+function mascaraFundoColorido(ret, pxmm, margemMm, fundo, sensibilidade) {
+  const W = ret.cols, H = ret.rows, d = ret.data, [cr, cg, cb] = fundo.croma;
+  const tol = fundo.satur * Math.min(0.7, Math.max(0.2, 0.45 + (60 - sensibilidade) / 300));
+  const m = cv.Mat.zeros(H, W, cv.CV_8U), out = m.data, b = Math.round(margemMm * pxmm);
+  for (let y = b; y < H - b; y++)
+    for (let x = b; x < W - b; x++) {
+      const j = y * W + x, i = j * 4, r = d[i], g = d[i + 1], bl = d[i + 2], s = r + g + bl + 1e-3;
+      const dist = Math.hypot(r / s - cr, g / s - cg, bl / s - cb);
+      const ehFundo = dist < tol && Math.max(r, g, bl) > 22;
+      if (!ehFundo) out[j] = 255;
+    }
+  const kA = elipse(1.0 * pxmm), kF = elipse(1.5 * pxmm);
+  cv.morphologyEx(m, m, cv.MORPH_OPEN, kA);
+  cv.morphologyEx(m, m, cv.MORPH_CLOSE, kF);
+  kA.delete(); kF.delete();
+  const r = preencherFuros(m);
+  m.delete();
+  return r;
+}
+
+function mascaraFerramentas(ret, pxmm, margemMm, sensibilidade, sombras = true, guia = null, info = {}) {
   const W = ret.cols, H = ret.rows;
+  const fundoCor = corDoFundo(ret, pxmm);
+  info.fundo = fundoCor.satur > 0.12 ? "colorido" : "branco";
+  if (info.fundo === "colorido") {
+    const m = mascaraFundoColorido(ret, pxmm, margemMm, fundoCor, sensibilidade);
+    return guia ? aplicarGuia(m, guia) : m;
+  }
   const rgb = new cv.Mat(), hsv = new cv.Mat(), cinza = new cv.Mat();
   cv.cvtColor(ret, rgb, cv.COLOR_RGBA2RGB);
   cv.cvtColor(rgb, hsv, cv.COLOR_RGB2HSV);
@@ -260,8 +337,8 @@ function mascaraFerramentas(ret, pxmm, margemMm, sensibilidade, sombras = true) 
   // preenche furos internos (o EVA é vazado inteiro)
   let cheia = preencherFuros(m);
   m.delete();
-  if (sombras) {
-    const semSombra = removerSombras(rgb, norm, saturado, cheia, pxmm);
+  if (sombras || guia) {
+    const semSombra = removerSombras(rgb, norm, saturado, cheia, pxmm, guia, sombras);
     cheia.delete();
     cheia = semSombra;
   }
@@ -353,13 +430,27 @@ function extrairContornos(mask, pxmm, folgaMm, minAreaMm2, dedoMm, suavizarMm = 
  * @returns {{folha:number[], imagem:string, ferramentas:{pts:number[][],largura:number,altura:number}[]}}
  */
 export function processar(fonte, { papel = "A4", folga = 1.5, dedo = 0, sensibilidade = 60,
-                                   minArea = 150, margem = 4, pxmm = 5, sombras = true, suavizar = 1 } = {}) {
+                                   minArea = 150, margem = 4, pxmm = 5, sombras = true, suavizar = 1,
+                                   riscos = [] } = {}) {
   const src = cv.imread(fonte);
   try {
     const cantos = acharFolha(src);
     if (!cantos) throw new Error("Não encontrei a folha. Use fundo escuro e deixe os 4 cantos visíveis.");
     const { ret, folha } = retificar(src, cantos, PAPEIS[papel] || PAPEIS.A4, pxmm);
-    const mask = mascaraFerramentas(ret, pxmm, margem, sensibilidade, sombras);
+    // riscos do usuário (em mm) -> máscara guia na escala da imagem retificada
+    let guia = null;
+    if (riscos.length) {
+      guia = cv.Mat.zeros(ret.rows, ret.cols, cv.CV_8U);
+      for (const r of riscos) {
+        const esp = Math.max(1, Math.round(r.largura * pxmm)), cor = new cv.Scalar(r.tipo);
+        const pts = r.pts.map(([x, y]) => new cv.Point(Math.round(x * pxmm), Math.round(y * pxmm)));
+        if (pts.length === 1) cv.circle(guia, pts[0], Math.round(esp / 2), cor, cv.FILLED);
+        for (let j = 1; j < pts.length; j++) cv.line(guia, pts[j - 1], pts[j], cor, esp, cv.LINE_8);
+      }
+    }
+    const info = {};
+    const mask = mascaraFerramentas(ret, pxmm, margem, sensibilidade, sombras, guia, info);
+    if (guia) guia.delete();
     const polis = extrairContornos(mask, pxmm, folga, minArea, dedo, suavizar);
     mask.delete();
 
@@ -374,6 +465,7 @@ export function processar(fonte, { papel = "A4", folga = 1.5, dedo = 0, sensibil
     const amplitude = (v) => Math.max(...v) - Math.min(...v);
     return {
       folha,
+      fundo: info.fundo,
       imagem: cnv.toDataURL("image/jpeg", 0.8),
       ferramentas: polis.map(p => ({
         pts: p.map(([x, y]) => [+x.toFixed(2), +y.toFixed(2)]),

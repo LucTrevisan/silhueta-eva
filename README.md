@@ -20,6 +20,12 @@ perspectiva da foto e calcula a escala sozinho.
 
 ## Dicas para mais precisão
 
+- **Folha A4 colorida (verde ou azul) = melhor resultado com sombras.** O app detecta a cor sozinho
+  e separa pela *tonalidade*: a sombra continua com a cor do papel, só mais escura, enquanto metal e cabos
+  pretos não têm essa cor. Escolha uma cor diferente da dos cabos das ferramentas.
+- **Correção por toque.** Em *Resultado*, use **✏️ É ferramenta** para riscar uma parte que ficou de fora
+  e **🧽 É sombra** para riscar sombra que entrou no contorno. O contorno é recalculado na hora (↶ desfaz).
+
 - **Luz difusa ou de cima.** O app remove sombras normais, mas uma lâmpada forte de lado cria sombras duras e escuras.
 - **Flash do celular.** Com o flash ligado e a foto feita de cima, a sombra cai atrás da ferramenta, escondida da câmera.
 - **Peças cromadas ou muito claras** podem ficar mais claras que a própria sombra. Nesses casos a sombra não sai: use luz difusa ou fotografe sobre uma superfície iluminada por baixo.
@@ -39,7 +45,8 @@ perspectiva da foto e calcula a escala sozinho.
 | Refinar os cantos | reta ajustada (mínimos quadrados) em cada borda do papel → interseção = cantos subpixel |
 | Corrigir perspectiva | `getPerspectiveTransform` + `warpPerspective` (5 px/mm) |
 | Separar ferramentas | compensação de iluminação (fechamento morfológico) + pixels escuros **ou** saturados |
-| Remover sombras | `watershed`: semente no núcleo escuro de cada peça (Otsu por peça) e no papel; as inundações se encontram na borda nítida da ferramenta, não na borda suave da sombra |
+| Fundo colorido (automático) | cromaticidade (R:G:B sem o brilho) igual à do papel = papel ou sombra; o resto é ferramenta |
+| Remover sombras (fundo branco) | `watershed`: semente no núcleo escuro de cada peça (Otsu por peça) e no papel; as inundações se encontram na borda nítida da ferramenta, não na borda suave da sombra |
 | Folga | `dilate` com elemento circular |
 | Recorte para o dedo | `minAreaRect` → círculo no meio do lado comprido |
 | Vetorizar | `findContours` + `approxPolyDP` (tolerância de 0,15 mm) |
