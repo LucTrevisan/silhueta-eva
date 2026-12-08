@@ -1,0 +1,259 @@
+/*
+ * silhueta.js — processamento de imagem no navegador (OpenCV.js)
+ * Mesmo algoritmo de python/silhueta_eva.py:
+ *   1. acha a folha (maior quadrilátero claro) e corrige a perspectiva
+ *   2. separa as ferramentas (escuras ou coloridas) do papel
+ *   3. aplica folga + recorte para o dedo e vetoriza (mm)
+ *   4. gera DXF R12 em milímetros
+ */
+
+export const PAPEIS = { A4: [210, 297], A3: [297, 420], CARTA: [215.9, 279.4] };
+
+let cv = null;
+
+/** Espera o OpenCV.js terminar de carregar (funciona com as duas formas de build). */
+export async function iniciarOpenCV() {
+  if (cv) return cv;
+  let c = window.cv;
+  while (!c) { await new Promise(r => setTimeout(r, 50)); c = window.cv; }
+  if (c instanceof Promise) c = await c;
+  else if (!c.Mat) await new Promise(r => { c.onRuntimeInitialized = r; });
+  cv = c;
+  return cv;
+}
+
+// ---------------------------------------------------------------------------
+// utilitários
+// ---------------------------------------------------------------------------
+function elipse(d) {
+  d = Math.max(1, Math.round(d)) | 1;            // ímpar
+  return cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(d, d));
+}
+
+function pontosDe(contorno) {                      // Mat CV_32SC2 -> [[x,y],...]
+  const d = contorno.data32S, pts = [];
+  for (let i = 0; i < d.length; i += 2) pts.push([d[i], d[i + 1]]);
+  return pts;
+}
+
+function maiorContorno(mask) {
+  const conts = new cv.MatVector(), hier = new cv.Mat();
+  cv.findContours(mask, conts, hier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE);
+  let melhor = null, area = -1;
+  for (let i = 0; i < conts.size(); i++) {
+    const c = conts.get(i), a = cv.contourArea(c);
+    if (a > area) { if (melhor) melhor.delete(); melhor = c; area = a; } else c.delete();
+  }
+  conts.delete(); hier.delete();
+  return melhor;
+}
+
+function ordenarCantos(p) {
+  const soma = p.map(([x, y]) => x + y), dif = p.map(([x, y]) => y - x);
+  const idx = (arr, f) => arr.indexOf(f(...arr));
+  return [p[idx(soma, Math.min)], p[idx(dif, Math.min)], p[idx(soma, Math.max)], p[idx(dif, Math.max)]];
+}
+
+// ---------------------------------------------------------------------------
+// 1. folha
+// ---------------------------------------------------------------------------
+function acharFolha(src) {
+  const escala = 1000 / Math.max(src.rows, src.cols);
+  const peq = new cv.Mat(), cinza = new cv.Mat(), bin = new cv.Mat();
+  cv.resize(src, peq, new cv.Size(0, 0), escala, escala, cv.INTER_AREA);
+  cv.cvtColor(peq, cinza, cv.COLOR_RGBA2GRAY);
+  cv.GaussianBlur(cinza, cinza, new cv.Size(5, 5), 0);
+  cv.threshold(cinza, bin, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+  const k = cv.Mat.ones(15, 15, cv.CV_8U);
+  cv.morphologyEx(bin, bin, cv.MORPH_CLOSE, k);
+  const total = peq.rows * peq.cols;
+  const maior = maiorContorno(bin);
+  peq.delete(); cinza.delete(); bin.delete(); k.delete();
+  if (!maior) return null;
+  if (cv.contourArea(maior) < 0.05 * total) { maior.delete(); return null; }
+
+  const casco = new cv.Mat();
+  cv.convexHull(maior, casco, false, true);
+  const peri = cv.arcLength(casco, true);
+  let cantos = null;
+  for (let i = 0; i < 15 && !cantos; i++) {
+    const f = 0.01 + i * (0.07 / 14), aprox = new cv.Mat();
+    cv.approxPolyDP(casco, aprox, f * peri, true);
+    if (aprox.rows === 4) cantos = pontosDe(aprox).map(([x, y]) => [x / escala, y / escala]);
+    aprox.delete();
+  }
+  maior.delete(); casco.delete();
+  return cantos ? ordenarCantos(cantos) : null;
+}
+
+function retificar(src, cantos, papel, pxmm) {
+  const [tl, tr, br, bl] = cantos;
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const larg = (dist(tl, tr) + dist(bl, br)) / 2, alt = (dist(tl, bl) + dist(tr, br)) / 2;
+  const [a, b] = papel;
+  const wmm = larg > alt ? Math.max(a, b) : Math.min(a, b);
+  const hmm = larg > alt ? Math.min(a, b) : Math.max(a, b);
+  const W = Math.round(wmm * pxmm), H = Math.round(hmm * pxmm);
+  const s = cv.matFromArray(4, 1, cv.CV_32FC2, cantos.flat());
+  const d = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, W - 1, 0, W - 1, H - 1, 0, H - 1]);
+  const M = cv.getPerspectiveTransform(s, d), ret = new cv.Mat();
+  cv.warpPerspective(src, ret, M, new cv.Size(W, H), cv.INTER_LINEAR);
+  s.delete(); d.delete(); M.delete();
+  return { ret, folha: [wmm, hmm] };
+}
+
+// ---------------------------------------------------------------------------
+// 2. máscara das ferramentas
+// ---------------------------------------------------------------------------
+function mascaraFerramentas(ret, pxmm, margemMm, sensibilidade) {
+  const W = ret.cols, H = ret.rows;
+  const rgb = new cv.Mat(), hsv = new cv.Mat(), cinza = new cv.Mat();
+  cv.cvtColor(ret, rgb, cv.COLOR_RGBA2RGB);
+  cv.cvtColor(rgb, hsv, cv.COLOR_RGB2HSV);
+  cv.cvtColor(rgb, cinza, cv.COLOR_RGB2GRAY);
+
+  // cor do papel estimada: fechamento (máximo local) de 80 mm em 1 px/mm
+  const peq = new cv.Mat(), fundo = new cv.Mat();
+  cv.resize(cinza, peq, new cv.Size(Math.round(W / pxmm), Math.round(H / pxmm)), 0, 0, cv.INTER_AREA);
+  const k80 = elipse(81);
+  cv.morphologyEx(peq, peq, cv.MORPH_CLOSE, k80, new cv.Point(-1, -1), 1, cv.BORDER_REPLICATE);
+  cv.GaussianBlur(peq, peq, new cv.Size(0, 0), 10, 10, cv.BORDER_REPLICATE);
+  cv.resize(peq, fundo, new cv.Size(W, H), 0, 0, cv.INTER_LINEAR);
+
+  const m = cv.Mat.zeros(H, W, cv.CV_8U);
+  const g = cinza.data, f = fundo.data, hs = hsv.data, out = m.data;
+  const limiar = 255 - sensibilidade, b = Math.round(margemMm * pxmm);
+  for (let y = b; y < H - b; y++) {
+    for (let x = b; x < W - b; x++) {
+      const i = y * W + x;
+      const norm = (g[i] * 255) / Math.max(f[i], 1);
+      const sat = hs[i * 3 + 1], val = hs[i * 3 + 2];
+      if (norm < limiar || (sat > 70 && val > 40)) out[i] = 255;
+    }
+  }
+  [rgb, hsv, cinza, peq, fundo, k80].forEach(x => x.delete());
+
+  const kA = elipse(1.5 * pxmm), kF = elipse(3 * pxmm);
+  cv.morphologyEx(m, m, cv.MORPH_OPEN, kA);
+  cv.morphologyEx(m, m, cv.MORPH_CLOSE, kF);
+  kA.delete(); kF.delete();
+
+  // preenche furos internos
+  const conts = new cv.MatVector(), hier = new cv.Mat();
+  cv.findContours(m, conts, hier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+  const cheia = cv.Mat.zeros(H, W, cv.CV_8U);
+  cv.drawContours(cheia, conts, -1, new cv.Scalar(255), cv.FILLED);
+  conts.delete(); hier.delete(); m.delete();
+  return cheia;
+}
+
+// ---------------------------------------------------------------------------
+// 3. folga, dedo, vetorização
+// ---------------------------------------------------------------------------
+function posicaoDedo(mask, cont, pxmm) {
+  const r = cv.minAreaRect(cont);
+  const { width: w, height: h } = r.size;
+  const a = ((r.angle + (w > h ? 90 : 0)) * Math.PI) / 180;
+  const dx = Math.cos(a), dy = Math.sin(a), passo = 0.5 * pxmm;
+  let x = r.center.x, y = r.center.y;
+  const W = mask.cols, H = mask.rows, d = mask.data;
+  for (let i = 0; i < 400 * pxmm; i++) {
+    const xi = Math.round(x), yi = Math.round(y);
+    if (xi < 0 || yi < 0 || xi >= W || yi >= H || d[yi * W + xi] === 0) break;
+    x += dx * passo; y += dy * passo;
+  }
+  return [Math.round(x), Math.round(y)];
+}
+
+function extrairContornos(mask, pxmm, folgaMm, minAreaMm2, dedoMm) {
+  if (folgaMm > 0) {
+    const k = elipse(2 * Math.round(folgaMm * pxmm) + 1);
+    cv.dilate(mask, mask, k);
+    k.delete();
+  }
+  const conts = new cv.MatVector(), hier = new cv.Mat();
+  cv.findContours(mask, conts, hier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE);
+  const saida = [];
+  for (let i = 0; i < conts.size(); i++) {
+    const c = conts.get(i);
+    if (cv.contourArea(c) / (pxmm * pxmm) < minAreaMm2) { c.delete(); continue; }
+    const indiv = cv.Mat.zeros(mask.rows, mask.cols, cv.CV_8U);
+    const um = new cv.MatVector(); um.push_back(c);
+    cv.drawContours(indiv, um, 0, new cv.Scalar(255), cv.FILLED);
+    um.delete();
+    if (dedoMm > 0) {
+      const [x, y] = posicaoDedo(indiv, c, pxmm);
+      cv.circle(indiv, new cv.Point(x, y), Math.round((dedoMm * pxmm) / 2), new cv.Scalar(255), cv.FILLED);
+    }
+    const cmax = maiorContorno(indiv), aprox = new cv.Mat();
+    cv.approxPolyDP(cmax, aprox, 0.15 * pxmm, true);
+    saida.push(pontosDe(aprox).map(([x, y]) => [x / pxmm, y / pxmm]));
+    [indiv, cmax, aprox, c].forEach(m => m.delete());
+  }
+  conts.delete(); hier.delete();
+  return saida;
+}
+
+// ---------------------------------------------------------------------------
+// API principal
+// ---------------------------------------------------------------------------
+/**
+ * @param {HTMLCanvasElement|HTMLImageElement} fonte  foto já carregada
+ * @returns {{folha:number[], imagem:string, ferramentas:{pts:number[][],largura:number,altura:number}[]}}
+ */
+export function processar(fonte, { papel = "A4", folga = 1.5, dedo = 0, sensibilidade = 60,
+                                   minArea = 150, margem = 4, pxmm = 5 } = {}) {
+  const src = cv.imread(fonte);
+  try {
+    const cantos = acharFolha(src);
+    if (!cantos) throw new Error("Não encontrei a folha. Use fundo escuro e deixe os 4 cantos visíveis.");
+    const { ret, folha } = retificar(src, cantos, PAPEIS[papel] || PAPEIS.A4, pxmm);
+    const mask = mascaraFerramentas(ret, pxmm, margem, sensibilidade);
+    const polis = extrairContornos(mask, pxmm, folga, minArea, dedo);
+    mask.delete();
+
+    // imagem retificada reduzida, para mostrar por baixo dos contornos
+    const k = 1000 / Math.max(ret.rows, ret.cols), peq = new cv.Mat();
+    cv.resize(ret, peq, new cv.Size(0, 0), k, k, cv.INTER_AREA);
+    const cnv = document.createElement("canvas");
+    cv.imshow(cnv, peq);
+    peq.delete(); ret.delete();
+    if (!polis.length) throw new Error("Nenhuma ferramenta encontrada. Tente aumentar a sensibilidade.");
+
+    const amplitude = (v) => Math.max(...v) - Math.min(...v);
+    return {
+      folha,
+      imagem: cnv.toDataURL("image/jpeg", 0.8),
+      ferramentas: polis.map(p => ({
+        pts: p.map(([x, y]) => [+x.toFixed(2), +y.toFixed(2)]),
+        largura: +amplitude(p.map(q => q[0])).toFixed(1),
+        altura: +amplitude(p.map(q => q[1])).toFixed(1),
+      })),
+    };
+  } finally {
+    src.delete();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. DXF R12 (mm). Abre em LightBurn, RDWorks, LaserCAD, Inkscape, AutoCAD...
+// ---------------------------------------------------------------------------
+export function gerarDXF(polis, folha, incluirFolha = true) {
+  const h = folha[1], L = [];
+  L.push("0", "SECTION", "2", "HEADER", "9", "$ACADVER", "1", "AC1009",
+         "9", "$INSUNITS", "70", "4", "9", "$MEASUREMENT", "70", "1", "0", "ENDSEC");
+  L.push("0", "SECTION", "2", "TABLES", "0", "TABLE", "2", "LAYER", "70", "2",
+         "0", "LAYER", "2", "CORTE", "70", "0", "62", "1", "6", "CONTINUOUS",
+         "0", "LAYER", "2", "REFERENCIA", "70", "0", "62", "5", "6", "CONTINUOUS",
+         "0", "ENDTAB", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES");
+  const poli = (pts, camada) => {
+    L.push("0", "POLYLINE", "8", camada, "66", "1", "70", "1", "10", "0.0", "20", "0.0", "30", "0.0");
+    for (const [x, y] of pts)
+      L.push("0", "VERTEX", "8", camada, "10", x.toFixed(3), "20", (h - y).toFixed(3), "30", "0.0");
+    L.push("0", "SEQEND", "8", camada);
+  };
+  polis.forEach(p => poli(p, "CORTE"));
+  if (incluirFolha) poli([[0, 0], [folha[0], 0], [folha[0], h], [0, h]], "REFERENCIA");
+  L.push("0", "ENDSEC", "0", "EOF");
+  return L.join("\n") + "\n";
+}
