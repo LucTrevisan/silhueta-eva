@@ -18,6 +18,13 @@ e a foto não sai do aparelho.
 A folha A4 serve de régua: como as medidas dela são conhecidas (210 × 297 mm), o app corrige a
 perspectiva da foto e calcula a escala sozinho.
 
+## Dicas para mais precisão
+
+- **Luz difusa ou de cima.** O app remove sombras normais, mas uma lâmpada forte de lado cria sombras duras e escuras.
+- **Flash do celular.** Com o flash ligado e a foto feita de cima, a sombra cai atrás da ferramenta, escondida da câmera.
+- **Peças cromadas ou muito claras** podem ficar mais claras que a própria sombra. Nesses casos a sombra não sai: use luz difusa ou fotografe sobre uma superfície iluminada por baixo.
+- **Ferramentas altas** (alicates, catracas) aparecem um pouco maiores por causa da perspectiva. Fotografe de mais longe, usando o zoom.
+
 ## O DXF
 
 - Versão R12, unidades em **mm**. Abre no LightBurn, RDWorks, LaserCAD, Inkscape e AutoCAD.
@@ -28,9 +35,11 @@ perspectiva da foto e calcula a escala sozinho.
 
 | Etapa | OpenCV |
 |---|---|
-| Achar a folha | limiarização de Otsu → maior contorno → `convexHull` + `approxPolyDP` (4 cantos) |
+| Achar a folha | limiarização de Otsu → maior contorno → `convexHull` + `approxPolyDP` (4 cantos aproximados) |
+| Refinar os cantos | reta ajustada (mínimos quadrados) em cada borda do papel → interseção = cantos subpixel |
 | Corrigir perspectiva | `getPerspectiveTransform` + `warpPerspective` (5 px/mm) |
 | Separar ferramentas | compensação de iluminação (fechamento morfológico) + pixels escuros **ou** saturados |
+| Remover sombras | `watershed`: semente no núcleo escuro de cada peça (Otsu por peça) e no papel; as inundações se encontram na borda nítida da ferramenta, não na borda suave da sombra |
 | Folga | `dilate` com elemento circular |
 | Recorte para o dedo | `minAreaRect` → círculo no meio do lado comprido |
 | Vetorizar | `findContours` + `approxPolyDP` (tolerância de 0,15 mm) |
@@ -41,7 +50,6 @@ perspectiva da foto e calcula a escala sozinho.
 index.html          interface (celular)
 js/silhueta.js      processamento de imagem + geração do DXF
 lib/opencv.js       OpenCV.js 4.11 (Apache 2.0)
-img/senai.png       logo SENAI-SP
 python/             mesma lógica em Python
   silhueta_eva.py   linha de comando: python silhueta_eva.py foto.jpg --dedo 25
   app.py            versão servidor (Flask) para rodar na rede local
@@ -61,7 +69,4 @@ python app.py
 ## Publicar no GitHub Pages
 
 Em **Settings → Pages → Build and deployment**, selecione *Deploy from a branch*,
-branch `main`, pasta `/ (root)`. O site fica em `https://luctrevisan.github.io/silhueta-eva/`.
-
----
-SENAI São Carlos
+branch `main`, pasta `/ (root)`. O site fica em `https://<usuario>.github.io/silhueta-eva/`.
