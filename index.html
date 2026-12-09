@@ -56,6 +56,10 @@
     padding: 9px 0; cursor: pointer; }
   .seg button:first-child { border-left: 0; }
   .seg button.ativo { background: var(--txt); color: #fff; font-weight: 600; }
+  .seg.seg2 { grid-template-columns: 1fr 1fr; margin-bottom: 10px; }
+  .nota { display: block; color: var(--suave); font-size: .8rem; margin-top: 8px; }
+  #avisos { display: none; background: #fff8e6; border: 1px solid #f0d58a; border-left: 4px solid #d4a017;
+    color: #6b5200; border-radius: var(--raio); padding: 10px 14px; margin-bottom: 12px; font-size: .9rem; }
   .ajuste { margin-bottom: 16px; }
   .ajuste:last-child { margin-bottom: 0; }
   .ajuste label { display: flex; justify-content: space-between; font-size: .92rem; margin-bottom: 2px; }
@@ -150,6 +154,7 @@
 
   <div id="status">Carregando o motor de imagem…</div>
   <div id="erro"></div>
+  <div id="avisos"></div>
 
   <section class="card">
     <h2><span class="passo">1</span>Foto das ferramentas</h2>
@@ -166,10 +171,12 @@
     <details>
       <summary>Orientações para a foto</summary>
       <ol>
-        <li>Folha A4 branca sobre uma superfície <b>escura</b>.</li>
-        <li>Ferramentas sobre a folha, sem encostar na borda.</li>
-        <li>Fotografe <b>de cima</b>, com os 4 cantos da folha visíveis.</li>
-        <li>Luz difusa, sem sombra forte. Afaste o celular e use um pouco de zoom.</li>
+        <li>Folha branca <b>fosca</b> sobre uma superfície <b>escura</b>.</li>
+        <li>Ferramentas sobre a folha, sem encostar na borda nem umas nas outras.</li>
+        <li>Fotografe <b>de cima</b>, com o celular paralelo à mesa e os 4 cantos da folha visíveis.</li>
+        <li>Afaste o celular e use <b>zoom 2×</b>: reduz a distorção de ferramentas altas.</li>
+        <li><b>Luz:</b> prefira luz difusa (luz do teto, dia nublado perto da janela) ou duas luminárias de lados opostos. Evite luminária de um lado só, que gera sombra dura.</li>
+        <li>Sem sombra nenhuma: coloque a folha sobre uma <b>mesa de luz</b> ou tablet com a tela branca no brilho máximo.</li>
       </ol>
     </details>
   </section>
@@ -196,20 +203,35 @@
       <input id="sensibilidade" type="range" min="20" max="160" step="5" value="60">
       <small>Aumente se alguma ferramenta clara não for detectada; diminua se surgirem manchas.</small>
     </div>
+    <div class="ajuste">
+      <label for="suavizar">Suavização do contorno <output id="o-suavizar">0,5 mm</output></label>
+      <input id="suavizar" type="range" min="0" max="3" step="0.25" value="0.5">
+      <small>Elimina pontas e reentrâncias menores que este raio.</small>
+    </div>
   </section>
 
   <section class="card">
     <h2><span class="passo">3</span>Resultado</h2>
     <div id="vazio">Nenhuma imagem processada. Tire ou abra uma foto para visualizar as silhuetas.</div>
     <div id="visor">
+      <div class="seg seg2" id="previa">
+        <button data-v="limpa" class="ativo">Sombras removidas</button>
+        <button data-v="original">Foto original</button>
+      </div>
       <svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg>
       <p class="dica-toque">Toque em uma silhueta para incluir ou excluir do corte.</p>
       <ul class="lista" id="lista"></ul>
-      <label class="check"><input type="checkbox" id="incluirFolha"> Incluir contorno da folha (camada REFERENCIA, azul)</label>
+      <div class="rotulo" style="margin-top:16px">Formato do arquivo</div>
+      <div class="seg seg2" id="formato">
+        <button data-v="dxf" class="ativo">DXF</button>
+        <button data-v="svg">SVG</button>
+      </div>
+      <label class="check"><input type="checkbox" id="incluirFolha"> Incluir contorno da folha (azul, referência)</label>
       <div class="linha">
         <input type="text" id="nome" value="gaveta" aria-label="Nome do arquivo">
-        <span>.dxf</span>
+        <span id="ext">.dxf</span>
       </div>
+      <small class="nota">Vermelho = corte, azul = referência (padrão do K40 Whisperer). Medidas em mm, tamanho real.</small>
     </div>
   </section>
 
@@ -222,29 +244,38 @@
 
 <script async src="lib/opencv.js"></script>
 <script type="module">
-import { iniciarOpenCV, processar as processarFoto, gerarDXF } from "./js/silhueta.js";
+import { iniciarOpenCV, processar as processarFoto, gerarDXF, gerarSVG } from "./js/silhueta.js";
 
 const $ = s => document.querySelector(s);
 const NS = "http://www.w3.org/2000/svg";
 let fotoCanvas = null, resultado = null, ativos = [];
-let papel = "A4";
+let papel = "A4", previa = "limpa", formato = "dxf";
 
 const fmt = v => String(v).replace(".", ",");
 const rotulos = {
   folga: v => fmt(v) + " mm",
   dedo: v => (+v === 0 ? "sem" : v + " mm"),
   sensibilidade: v => v,
+  suavizar: v => (+v === 0 ? "sem" : fmt(v) + " mm"),
 };
 for (const id of Object.keys(rotulos)) {
   const el = $("#" + id);
   el.addEventListener("input", () => $("#o-" + id).textContent = rotulos[id](el.value));
   el.addEventListener("change", () => fotoCanvas && processar());
 }
-document.querySelectorAll("#papel button").forEach(b => b.addEventListener("click", () => {
-  document.querySelectorAll("#papel button").forEach(x => x.classList.remove("ativo"));
-  b.classList.add("ativo"); papel = b.dataset.v;
-  if (fotoCanvas) processar();
-}));
+
+// grupos de botões (um ativo por vez)
+function grupo(sel, aoMudar) {
+  const bs = document.querySelectorAll(sel + " button");
+  bs.forEach(b => b.addEventListener("click", () => {
+    bs.forEach(x => x.classList.remove("ativo"));
+    b.classList.add("ativo");
+    aoMudar(b.dataset.v);
+  }));
+}
+grupo("#papel", v => { papel = v; if (fotoCanvas) processar(); });
+grupo("#previa", v => { previa = v; if (resultado) $("#svg image").setAttribute("href", imagemPrevia()); });
+grupo("#formato", v => { formato = v; $("#ext").textContent = "." + v; atualizar(); });
 
 function carregando(on, msg = "Processando…") {
   $("#msg").textContent = msg;
@@ -255,6 +286,11 @@ function erro(msg) {
   e.textContent = msg || ""; e.style.display = msg ? "block" : "none";
   if (msg) e.scrollIntoView({ behavior: "smooth", block: "center" });
 }
+function avisos(lista) {
+  const e = $("#avisos");
+  e.textContent = (lista || []).join(" ");
+  e.style.display = lista && lista.length ? "block" : "none";
+}
 
 // Carrega o motor de imagem em segundo plano (≈11 MB, só na primeira visita)
 const motor = iniciarOpenCV().then(() => {
@@ -264,8 +300,8 @@ const motor = iniciarOpenCV().then(() => {
   $("#status").textContent = "Falha ao carregar o OpenCV. Verifique a conexão e recarregue a página.";
 });
 
-// Reduz a foto (fotos de 12 MP deixariam o processamento lento)
-async function reduzir(arquivo, max = 2400) {
+// Reduz a foto (fotos de 12+ MP deixariam o processamento lento sem ganhar precisão)
+async function reduzir(arquivo, max = 3200) {
   const bmp = await createImageBitmap(arquivo);
   const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
   const c = document.createElement("canvas");
@@ -281,27 +317,29 @@ async function aoEscolher(ev) {
   carregando(true, "Preparando a imagem…");
   try { fotoCanvas = await reduzir(f); }
   catch { carregando(false); erro("Não foi possível abrir essa imagem."); return; }
+  resultado = null;
   processar();
 }
 $("#camera").addEventListener("change", aoEscolher);
 $("#galeria").addEventListener("change", aoEscolher);
 
 async function processar() {
-  erro("");
+  erro(""); avisos([]);
   carregando(true, $("#status").classList.contains("pronto")
-    ? "Detectando as ferramentas…" : "Carregando o motor de imagem… (apenas na primeira vez)");
+    ? "Removendo sombras e detectando as ferramentas…" : "Carregando o motor de imagem… (apenas na primeira vez)");
   try {
     await motor;
-    $("#msg").textContent = "Detectando as ferramentas…";
+    $("#msg").textContent = "Removendo sombras e detectando as ferramentas…";
     await new Promise(r => setTimeout(r, 30));            // deixa a tela atualizar
     const d = processarFoto(fotoCanvas, {
       papel, folga: +$("#folga").value, dedo: +$("#dedo").value,
-      sensibilidade: +$("#sensibilidade").value,
+      sensibilidade: +$("#sensibilidade").value, suavizar: +$("#suavizar").value,
     });
     // ao mudar só os ajustes, mantém as ferramentas que o usuário desmarcou
     const mesmo = resultado && resultado.ferramentas.length === d.ferramentas.length;
     resultado = d;
     if (!mesmo) ativos = d.ferramentas.map(() => true);
+    avisos(d.avisos);
     desenhar();
     $("#visor").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) {
@@ -310,12 +348,14 @@ async function processar() {
   } finally { carregando(false); }
 }
 
+const imagemPrevia = () => (previa === "limpa" ? resultado.imagemLimpa : resultado.imagem);
+
 function desenhar() {
   const [w, h] = resultado.folha, svg = $("#svg");
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
   svg.innerHTML = "";
   const img = document.createElementNS(NS, "image");
-  img.setAttribute("href", resultado.imagem);
+  img.setAttribute("href", imagemPrevia());
   img.setAttribute("width", w); img.setAttribute("height", h);
   img.setAttribute("preserveAspectRatio", "none");
   svg.appendChild(img);
@@ -352,18 +392,20 @@ function atualizar() {
     lis[i].classList.toggle("off", !on);
     lis[i].querySelector("input").checked = on;
   });
-  const n = ativos.filter(Boolean).length;
+  const n = ativos.filter(Boolean).length, F = formato.toUpperCase();
   $("#baixar").disabled = n === 0;
-  $("#baixar").textContent = n ? `Baixar DXF · ${n} ferramenta${n > 1 ? "s" : ""}` : "Baixar DXF";
+  $("#baixar").textContent = n ? `Baixar ${F} · ${n} ferramenta${n > 1 ? "s" : ""}` : `Baixar ${F}`;
 }
 
 $("#baixar").addEventListener("click", async () => {
   try {
     const nome = ($("#nome").value.trim() || "gaveta").replace(/[^\p{L}\p{N} _-]/gu, "");
     const polis = resultado.ferramentas.filter((_, i) => ativos[i]).map(f => f.pts);
-    const texto = gerarDXF(polis, resultado.folha, $("#incluirFolha").checked);
-    const url = URL.createObjectURL(new Blob([texto], { type: "application/dxf" }));
-    const a = Object.assign(document.createElement("a"), { href: url, download: nome + ".dxf" });
+    const folha = $("#incluirFolha").checked;
+    const texto = formato === "svg" ? gerarSVG(polis, resultado.folha, folha) : gerarDXF(polis, resultado.folha, folha);
+    const tipo = formato === "svg" ? "image/svg+xml" : "application/dxf";
+    const url = URL.createObjectURL(new Blob([texto], { type: tipo }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: `${nome}.${formato}` });
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   } catch (e) { erro(e.message); }

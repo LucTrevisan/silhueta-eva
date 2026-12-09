@@ -13,27 +13,37 @@ e a foto não sai do aparelho.
 2. Disponha as ferramentas sobre a folha, sem encostar na borda.
 3. Abra o site no celular e toque em **Tirar foto**. Fotografe de cima, com os 4 cantos da folha visíveis.
 4. Ajuste a **folga** (padrão de 1,5 mm), o **recorte para o dedo** e, se precisar, a **sensibilidade**.
-5. Toque nas silhuetas para incluir ou excluir cada uma, e depois em **Baixar DXF**.
+5. Toque nas silhuetas para incluir ou excluir cada uma, escolha **DXF** ou **SVG** e toque em **Baixar**.
 
 A folha A4 serve de régua: como as medidas dela são conhecidas (210 × 297 mm), o app corrige a
 perspectiva da foto e calcula a escala sozinho.
 
-## O DXF
+## Arquivo de corte (DXF ou SVG)
 
-- Versão R12, unidades em **mm**. Abre no LightBurn, RDWorks, LaserCAD, Inkscape e AutoCAD.
-- Camada `CORTE`: uma polilinha fechada por ferramenta.
-- Camada `REFERENCIA`: retângulo da folha (opcional).
+- Medidas em **mm**, tamanho real. Contornos suavizados e simplificados (tolerância 0,06 mm).
+- **Vermelho = corte** (camada `CORTE`), **azul = referência** (contorno da folha, opcional).
+  É o padrão de cores do **K40 Whisperer**: use *Vector Cut*.
+- DXF R12 (abre no K40 Whisperer, LightBurn, RDWorks, LaserCAD, Inkscape e AutoCAD) ou SVG
+  (formato nativo do K40 Whisperer).
 
-## Como funciona
+## Remoção de sombras
 
-| Etapa | OpenCV |
+A prévia mostra a foto **com as sombras removidas**; dá para alternar para a original.
+
+| Etapa | Técnica |
 |---|---|
-| Achar a folha | limiarização de Otsu → maior contorno → `convexHull` + `approxPolyDP` (4 cantos) |
-| Corrigir perspectiva | `getPerspectiveTransform` + `warpPerspective` (5 px/mm) |
-| Separar ferramentas | compensação de iluminação (fechamento morfológico) + pixels escuros **ou** saturados |
-| Folga | `dilate` com elemento circular |
-| Recorte para o dedo | `minAreaRect` → círculo no meio do lado comprido |
-| Vetorizar | `findContours` + `approxPolyDP` (tolerância de 0,15 mm) |
+| Achar a folha | Otsu → maior contorno → 4 cantos; cada lado refinado por ajuste de reta (subpixel) |
+| Corrigir perspectiva | `getPerspectiveTransform` + `warpPerspective` (4–8 px/mm, conforme a foto) |
+| Corrigir a luz | superfície quadrática ajustada ao papel, por canal de cor → papel branco uniforme |
+| Sementes de ferramenta | lado escuro de bordas **nítidas** com papel limpo do outro lado; pixels muito escuros ou coloridos; crescem pelo interior uniforme da peça |
+| Sementes de sombra | rampas **suaves** que descem a partir do papel limpo |
+| Separar | watershed (inundação de Meyer) no relevo do gradiente de cor: a fronteira cai na borda nítida da ferramenta |
+| Folga | transformada de distância (offset euclidiano exato) |
+| Recorte para o dedo | eixo principal (momentos) → círculo no meio do lado comprido |
+| Vetorizar | contorno suavizado (gaussiana) + Douglas-Peucker |
+
+**Dica de foto:** luz difusa (teto, dia nublado) ou duas luminárias de lados opostos. Para
+zero sombra, folha sobre uma mesa de luz ou tablet com a tela branca.
 
 ## Estrutura
 
@@ -42,7 +52,7 @@ index.html          interface (celular)
 js/silhueta.js      processamento de imagem + geração do DXF
 lib/opencv.js       OpenCV.js 4.11 (Apache 2.0)
 img/senai.png       logo SENAI-SP
-python/             mesma lógica em Python
+python/             versão Python (algoritmo anterior, sem remoção de sombras)
   silhueta_eva.py   linha de comando: python silhueta_eva.py foto.jpg --dedo 25
   app.py            versão servidor (Flask) para rodar na rede local
 exemplo/            foto de teste
