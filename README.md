@@ -52,10 +52,10 @@ index.html          interface (celular)
 js/silhueta.js      processamento de imagem + geração do DXF
 lib/opencv.js       OpenCV.js 4.11 (Apache 2.0)
 img/senai.png       logo SENAI-SP
-python/             versão Python (algoritmo anterior, sem remoção de sombras)
+python/             versão Python (algoritmo independente do app web)
   silhueta_eva.py   linha de comando: python silhueta_eva.py foto.jpg --dedo 25
   app.py            versão servidor (Flask) para rodar na rede local
-exemplo/            foto de teste
+exemplo/            fotos de teste (com sombra, alicate, folha verde)
 ```
 
 ### Versão Python

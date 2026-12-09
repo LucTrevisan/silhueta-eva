@@ -55,6 +55,8 @@ def api_processar():
             dedo=num("dedo", 0, 0, 60),
             sensibilidade=int(num("sensibilidade", 60, 5, 200)),
             min_area=num("min_area", 150, 10, 5000),
+            sombras=request.form.get("sombras", "1") != "0",
+            suavizar=num("suavizar", 1.0, 0, 5),
         )
     except ValueError as e:
         return jsonify(erro=str(e)), 422
